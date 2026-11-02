@@ -896,26 +896,59 @@ function _revenirAuTerritoireDeRecherche() {
 document.getElementById('btn-exporter').addEventListener('click', async () => {
     if (_featuresEnCours.length === 0) { alert('Sélectionnez d\'abord un territoire.'); return; }
     const communes_insee = _featuresEnCours.map(f => f.properties.insee_com);
-      const programmes = Array.from(programmesActifs).filter(p => p !== 'qpv');
+    const programmes_noms = Array.from(programmesActifs)
+        .map(p => (PROGRAMMES_META[p] ?? {}).nom ?? p);
+    const territoire = document.getElementById('territoire').textContent;
     try {
-        const response = await fetch(`${API_URL}/api/export-csv`, {
+        const response = await fetch(`${API_URL}/api/export-xlsx`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ communes_insee, programmes }),
+            body: JSON.stringify({ communes_insee, programmes_noms, territoire }),
         });
         if (!response.ok) throw new Error(`Erreur ${response.status}`);
         const blob = await response.blob();
         const url = window.URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
-        a.download = `export_communes_${new Date().toISOString().split('T')[0]}.csv`;
+        a.download = `export_communes_${new Date().toISOString().split('T')[0]}.xlsx`;
+        document.body.appendChild(a);
         a.click();
-        window.URL.revokeObjectURL(url);
+        a.remove();
+        setTimeout(() => window.URL.revokeObjectURL(url), 1000);
     } catch (err) {
         console.error('[map.js] Erreur export :', err);
         alert('Erreur lors de l\'export.');
     }
 });
+
+async function _chargerLogo(url, hauteurMm) {
+    const svg = await fetch(url).then(r => r.text());
+    const blobUrl = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
+    const img = new Image();
+    await new Promise((ok, ko) => { img.onload = ok; img.onerror = ko; img.src = blobUrl; });
+    URL.revokeObjectURL(blobUrl);
+
+    const ratio = (img.naturalWidth / img.naturalHeight) || 3;   // repli si le SVG n'a pas de dimensions
+    const hPx = 300, wPx = Math.round(hPx * ratio);
+    const c = document.createElement('canvas');
+    c.width = wPx; c.height = hPx;
+    c.getContext('2d').drawImage(img, 0, 0, wPx, hPx);
+    return { data: c.toDataURL('image/png'), w: hauteurMm * ratio, h: hauteurMm };
+}
+
+async function _chargerPolice(pdf, url, nom, style) {
+    const buf = new Uint8Array(await fetch(url).then(r => {
+        if (!r.ok) throw new Error(`Police introuvable : ${url}`);
+        return r.arrayBuffer();
+    }));
+    let bin = '';
+    for (let i = 0; i < buf.length; i += 0x8000) {
+        bin += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
+    }
+    const fichier = url.split('/').pop();
+    pdf.addFileToVFS(fichier, btoa(bin));
+    pdf.addFont(fichier, nom, style);
+}
 
 // ---------------------------------------------------------------------------
 // EXPORT PDF
@@ -935,30 +968,35 @@ document.getElementById('btn-imprimer').addEventListener('click', async () => {
         const territoire = document.getElementById('territoire').textContent;
         const date = new Date().toLocaleDateString('fr-FR', { day: '2-digit', month: 'long', year: 'numeric' });
 
+        await _chargerPolice(pdf, 'font/Marianne-Regular.ttf', 'Marianne', 'normal');
+        await _chargerPolice(pdf, 'font/Marianne-Bold.ttf',    'Marianne', 'bold');
+        const logo = await _chargerLogo('logo_anct.svg', 13);
+
         const hexToRgb = hex => [parseInt(hex.slice(1,3), 16), parseInt(hex.slice(3,5), 16), parseInt(hex.slice(5,7), 16)];
-        const drawHeader = (sousTitre) => {
-            pdf.setFont('times', 'bold');
+        const drawHeader = (sousTitre, pageW = W) => {
+            pdf.setFont('Marianne', 'bold');
             pdf.setFontSize(16);
             pdf.setTextColor(30, 30, 30);
             pdf.text(territoire.toUpperCase(), 10, 13);
-            pdf.setFont('times', 'normal');
+            pdf.setFont('Marianne', 'normal');
             pdf.setFontSize(8);
             pdf.setTextColor(140, 140, 140);
             pdf.text(sousTitre, 10, 19);
-            pdf.text(date, W - 10, 19, { align: 'right' });
+            pdf.text(date, pageW - 10 - logo.w - 4, 19, { align: 'right' });
+            pdf.addImage(logo.data, 'PNG', pageW - 10 - logo.w, 5, logo.w, logo.h);
             pdf.setDrawColor(230, 230, 230);
             pdf.setLineWidth(0.3);
-            pdf.line(10, 22, W - 10, 22);
+            pdf.line(10, 22, pageW - 10, 22);
         };
-        const drawFooter = (pageNum, pageTotal, pageH = H) => {
+        const drawFooter = (pageNum, pageTotal, pageH = H, pageW = W) => {
             pdf.setDrawColor(230, 230, 230);
             pdf.setLineWidth(0.3);
-            pdf.line(10, pageH - 8, W - 10, pageH - 8);
+            pdf.line(10, pageH - 8, pageW - 10, pageH - 8);
             pdf.setFontSize(7);
-            pdf.setFont('times', 'normal');
+            pdf.setFont('Marianne', 'normal');
             pdf.setTextColor(180, 180, 180);
             pdf.text('Agence Nationale de la Cohésion des Territoires', 10, pageH - 4);
-            pdf.text(`${pageNum} / ${pageTotal}`, W - 10, pageH - 4, { align: 'right' });
+            pdf.text(`${pageNum} / ${pageTotal}`, pageW - 10, pageH - 4, { align: 'right' });
         };
 
         drawHeader('Cartographie des programmes');
@@ -994,32 +1032,47 @@ document.getElementById('btn-imprimer').addEventListener('click', async () => {
         pdf.setFont('times', 'bold');
         pdf.setFontSize(7);
         pdf.setTextColor(140, 140, 140);
+        pdf.setFont('Marianne', 'bold'); 
         pdf.text('LÉGENDE', 10, legendeTop);
 
-        const colWidth = 60, itemH = 5, dotR = 1.5, cols = Math.floor((W - 20) / colWidth);
+        const colWidth = 60, dotR = 1.5, cols = Math.floor((W - 20) / colWidth);
+        const lineH = 3.1;                                   // hauteur d'une ligne de texte (mm)
+        const textW = colWidth - dotR * 2 - 5;               // largeur dispo pour le libellé
         pdf.setFont('times', 'normal');
         pdf.setFontSize(7.5);
-        itemsLegende.forEach((item, i) => {
-            const x = 10 + (i % cols) * colWidth;
-            const y = legendeTop + 5 + Math.floor(i / cols) * itemH;
-            const [r, g, b] = hexToRgb(item.couleur);
-            if (item.contour) {
-                pdf.setDrawColor(r, g, b);
-                pdf.setLineWidth(0.8);
-                pdf.rect(x + 0.5, y - dotR, dotR * 2, dotR * 2, 'S');
-            } else {
-                pdf.setFillColor(r, g, b);
-                pdf.circle(x + dotR, y, dotR, 'F');
-            }
-            pdf.setTextColor(60, 60, 60);
-            pdf.text(item.nom, x + dotR * 2 + 2, y + 1);
-        });
+
+        // Découpe chaque libellé en lignes qui tiennent dans la colonne
+        pdf.setFont('Marianne', 'normal'); 
+        const lignesItems = itemsLegende.map(item => pdf.splitTextToSize(item.nom, textW));
+
+        let y = legendeTop + 5;
+        for (let debut = 0; debut < itemsLegende.length; debut += cols) {
+            const rangee = itemsLegende.slice(debut, debut + cols);
+            const nbLignes = Math.max(...rangee.map((_, k) => lignesItems[debut + k].length));
+
+            rangee.forEach((item, k) => {
+                const x = 10 + k * colWidth;
+                const [r, g, b] = hexToRgb(item.couleur);
+                if (item.contour) {
+                    pdf.setDrawColor(r, g, b);
+                    pdf.setLineWidth(0.8);
+                    pdf.rect(x + 0.5, y - dotR, dotR * 2, dotR * 2, 'S');
+                } else {
+                    pdf.setFillColor(r, g, b);
+                    pdf.circle(x + dotR, y, dotR, 'F');
+                }
+                pdf.setTextColor(60, 60, 60);
+                pdf.text(lignesItems[debut + k], x + dotR * 2 + 2, y + 1);
+            });
+
+            y += nbLignes * lineH + 1.5;                     // rangée suivante, avec petit espace
+        }
         drawFooter(1, 2);
 
         pdf.addPage([210, 297], 'portrait');
         const W2 = 210, H2 = 297;
-        drawHeader('Analyse statistique du territoire');
-        drawFooter(2, 2, H2);
+        drawHeader('Analyse statistique du territoire', W2);
+        drawFooter(2, 2, H2, W2);
 
         // --- Capture des graphiques : contenu COMPLET, indépendant de la taille d'écran ---
         const panelEl = document.getElementById('panel-inner');
@@ -1070,7 +1123,19 @@ document.getElementById('btn-imprimer').addEventListener('click', async () => {
         pdf.setDrawColor(210, 210, 210);
         pdf.setLineWidth(0.3);
         pdf.rect(offsetX, 27, finalW, finalH, 'S');
-        pdf.save(`export_${territoire}_${date}.pdf`);
+        const nomFichier = `export_${territoire}_${date}.pdf`
+            .replace(/[\\/:*?"<>|]/g, '-')   // retire les caractères interdits dans un nom de fichier
+            .replace(/\s+/g, '_');
+
+        const blob = new Blob([pdf.output('arraybuffer')], { type: 'application/octet-stream' });
+        const url = window.URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = nomFichier;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => window.URL.revokeObjectURL(url), 1000);
     } catch (err) {
         console.error('[map.js] Erreur export PDF :', err);
         alert('Erreur lors de l\'export en PDF.');

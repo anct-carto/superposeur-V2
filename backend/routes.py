@@ -237,23 +237,20 @@ def api_typologie(key: str):
 
 class ExportRequest(BaseModel):
     communes_insee: list[str] = []
-    programmes: list[str] = []
+    programmes_noms: list[str] = []
+    territoire: str = ""
 
 
-@app.post("/api/export-csv")
-def export_csv(req: ExportRequest):
-    """Exporte les données en CSV avec encodage UTF-8."""
-    from .data import exporter_csv
-    
-    csv_content = exporter_csv(req.communes_insee, req.programmes)
-    
-    # Ajoute la BOM UTF-8 pour Excel
-    csv_bytes = '\ufeff' + csv_content
-    
+@app.post("/api/export-xlsx")
+def export_xlsx(req: ExportRequest):
+    """Exporte les données et les métadonnées en classeur Excel."""
+    from .data import exporter_xlsx
+
+    contenu = exporter_xlsx(req.communes_insee, req.programmes_noms, req.territoire)
     return Response(
-        content=csv_bytes.encode('utf-8'),
-        media_type="text/csv; charset=utf-8",
-        headers={"Content-Disposition": "attachment; filename=export_communes.csv"},
+        content=contenu,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": "attachment; filename=export_communes.xlsx"},
     )
 
 # ---------------------------------------------------------------------------

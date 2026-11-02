@@ -603,78 +603,104 @@ def get_detail_france() -> dict:
     return json.loads(charger_communes().to_json())
 
 
-def exporter_csv(communes_insee: list[str], programmes_selectionnés: list[str]) -> str:
-    """Génère le CSV avec l'ensemble des programmes, zonages et massifs."""
-    import csv
-    import io
+def _txt(v) -> str:
+    """Convertit une valeur en texte, avec '' pour None/NaN."""
+    if v is None or (isinstance(v, float) and v != v):
+        return ""
+    return str(v)
 
+
+def _construire_export(communes_insee: list[str]) -> tuple[list[str], list[list[str]]]:
+    """Retourne (en-têtes, lignes) de l'export : programmes, zonages, typologies."""
     communes = charger_communes()
-
     if communes_insee:
         communes = communes[communes["insee_com"].isin(communes_insee)]
 
-    typologies = {
-        "centralite": charger_typologie("centralite"),
-        "densite": charger_typologie("densite"),
-        "ruralite": charger_typologie("ruralite"),
+    typologies = {k: charger_typologie(k) for k in ("centralite", "densite", "ruralite")}
+    col_typo = {
+        "centralite": "Niveau de centres d'équipements et de services des communes 2025",
+        "densite":    "Grille communale de densité en 7 niveaux",
+        "ruralite":   "Typologie diversité des ruralités (Commune)",
     }
 
-    # Colonnes territoriales de base
-    headers = ["insee_com", "siren_epci", "insee_arr", "insee_dep", "insee_reg",
-               "id_crte", "niveau_montagne"]
-
-    # Tous les programmes existants (indépendamment de la sélection sur la carte)
     colonnes_programmes = list(dict.fromkeys(MAPPING_ID_COLONNE.values()))
-    headers.extend(colonnes_programmes)
-
-    # Zonages calculés par jointure spatiale
     colonnes_zonages = list(ZONAGES_SPATIAUX.keys()) + ["id_qp"]
-    headers.extend(colonnes_zonages)
 
-    # Typologies
-    headers.extend([
-        "Niveau de centres d'équipements et de services des communes 2021",
-        "Grille communale de densité en 7 niveaux",
-        "Typologie diversité des ruralités (Commune)",
-    ])
+    # dict.fromkeys supprime les doublons (id_crte, id_ti, id_ami... étaient en double dans le CSV)
+    headers = list(dict.fromkeys(
+        ["insee_com", "siren_epci", "insee_arr", "insee_dep", "insee_reg", "id_crte", "niveau_montagne"]
+        + colonnes_programmes + colonnes_zonages + list(col_typo.values())
+    ))
 
-    output = io.StringIO()
-    writer = csv.DictWriter(
-        output,
-        fieldnames=headers,
-        extrasaction='ignore',
-        delimiter=';',
-        quoting=csv.QUOTE_MINIMAL
-    )
-    writer.writeheader()
-
+    lignes = []
     for _, row in communes.iterrows():
         insee = row["insee_com"]
-        ligne = {
-            "insee_com": insee,
-            "siren_epci": row.get("siren_epci", ""),
-            "insee_arr": row.get("insee_arr", ""),
-            "insee_dep": row.get("insee_dep", ""),
-            "insee_reg": row.get("insee_reg", ""),
-            "id_crte": row.get("id_crte", ""),
-            "niveau_montagne": row.get("niveau_montagne", ""),
-        }
+        ligne = {h: _txt(row.get(h, "")) for h in
+                 ["insee_com", "siren_epci", "insee_arr", "insee_dep", "insee_reg", "id_crte", "niveau_montagne"]}
 
-        # Identifiants de TOUS les programmes
-        ids_dict = row.get("ids_par_programme", {})
-        for col_prog in colonnes_programmes:
-            ids_list = ids_dict.get(col_prog, [])
-            ligne[col_prog] = ";".join(ids_list) if ids_list else ""
+        ids_dict = row.get("ids_par_programme", {}) or {}
+        for col in colonnes_programmes:
+            ids_list = ids_dict.get(col, [])
+            if ids_list:
+                ligne[col] = ";".join(ids_list)
+            else:
+                ligne.setdefault(col, "")
 
-        # Zonages (jointure spatiale)
-        for col_zonage in colonnes_zonages:
-            ligne[col_zonage] = row.get(col_zonage, "")
+        for col in colonnes_zonages:
+            ligne[col] = _txt(row.get(col, ""))
 
-        # Typologies
-        ligne["Niveau de centres d'équipements et de services des communes 2021"] = typologies["centralite"].get(insee, "")
-        ligne["Grille communale de densité en 7 niveaux"] = typologies["densite"].get(insee, "")
-        ligne["Typologie diversité des ruralités (Commune)"] = typologies["ruralite"].get(insee, "")
+        for key, col in col_typo.items():
+            ligne[col] = typologies[key].get(insee, "")
 
-        writer.writerow(ligne)
+        lignes.append([ligne.get(h, "") for h in headers])
 
-    return output.getvalue()
+    return headers, lignes
+
+
+def exporter_xlsx(communes_insee: list[str], programmes_noms: list[str], territoire: str) -> bytes:
+    """Génère le classeur Excel (feuilles « Données » et « Métadonnées »), sans mise en forme."""
+    import io
+    from openpyxl import Workbook
+    from .metadonnees import DESCRIPTION_COLONNES, INFOS_GENERALES, NOTES_LECTURE
+
+    headers, lignes = _construire_export(communes_insee)
+
+    wb = Workbook()
+
+    # --- Feuille 1 : Données ---
+    ws = wb.active
+    ws.title = "Données"
+    ws.append(headers)
+    for ligne in lignes:
+        ws.append(ligne)  # tout est en texte : les codes INSEE gardent leur zéro initial
+
+    # --- Feuille 2 : Métadonnées ---
+    wm = wb.create_sheet("Métadonnées")
+
+    wm.append(["Métadonnées de l'export"])
+    wm.append([])
+
+    wm.append(["Notes de lecture"])
+    for note in NOTES_LECTURE:
+        wm.append([note])
+    wm.append([])
+
+    wm.append(["Export"])
+    wm.append(["Territoire", territoire or "France"])
+    wm.append(["Date d'export", datetime.now().strftime("%d/%m/%Y")])
+    wm.append(["Nombre de communes", len(lignes)])
+    wm.append([])
+
+    wm.append(["Informations générales"])
+    for libelle, valeur in INFOS_GENERALES:
+        wm.append([libelle, valeur])
+    wm.append([])
+
+    wm.append(["Description des colonnes"])
+    wm.append(["Colonne", "Description"])
+    for h in headers:
+        wm.append([h, DESCRIPTION_COLONNES.get(h, "À compléter")])
+
+    buffer = io.BytesIO()
+    wb.save(buffer)
+    return buffer.getvalue()

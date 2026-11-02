@@ -308,7 +308,7 @@ const FONDS_CARTE = {
 const TYPOLOGIES_CONFIG = {
     centralite: {
         label:        'Centralité',
-        labelComplet: "Niveau de centres d'équipements et de services des communes 2021",
+        labelComplet: "Niveau de centres d'équipements et de services des communes 2025",
         col:          'niveau_centralite',
         ordre: [
             'Communes non centre',
@@ -347,7 +347,7 @@ const TYPOLOGIES_CONFIG = {
             'Les ruralités résidentielles mixtes',
             'Les ruralités résidentielles aisées',
             'Commune dont le périmètre a changé depuis la réalisation de la typologie',
-            'Hors champ : DOM ou commune urbaine',
+            'Hors champ : DROM ou commune urbaine',
         ],
     },
 };
