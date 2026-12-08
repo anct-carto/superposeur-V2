@@ -612,7 +612,7 @@ async function _chargerCoucheProgramme(key, sourceId, layerId, couleur) {
         const data = await _fetchGeoJSON(meta.url);
         map.addSource(sourceId, {
             type: 'geojson',
-            data: COUCHES_PERIMETRES_FILTREES.has(key) ? _filtrerCollection(data) : data,
+            data: COUCHES_PERIMETRES_FILTREES.has(key) ? _filtrerCollection(data, key) : data,
         });
 
         const layerIdPts = `${layerId}-pts`;
@@ -829,11 +829,30 @@ function _afficherRésultats(résultats) {
     searchResults.innerHTML = '';
     if (!résultats.length) { searchResults.classList.remove('visible'); return; }
 
-    // Tri alphabétique, tous types de territoires confondus
-    // (insensible à la casse et aux accents, avec ordre numérique naturel : "Paris 2" avant "Paris 10")
-    const tries = [...résultats].sort((a, b) =>
-        a.nom.localeCompare(b.nom, 'fr', { sensitivity: 'base', numeric: true })
-    );
+    // Normalise : minuscules, sans accents (pour comparer "Île" et "ile", "É" et "e")
+    const norm = s => String(s).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+    const q = norm(searchInput.value);
+
+    // Rang de pertinence (plus petit = plus haut dans la liste)
+    //   0 : nom exactement égal à la saisie          ("Marne")
+    //   1 : nom qui commence par la saisie           ("Marne-la-Vallée")
+    //   2 : un mot du nom commence par la saisie     ("Haute-Marne", "Val-de-Marne")
+    //   3 : la saisie est contenue ailleurs          ("Annet-sur-Marne")
+    const rang = nom => {
+        const n = norm(nom);
+        if (n === q) return 0;
+        if (n.startsWith(q)) return 1;
+        if (n.split(/[\s\-'’]+/).some(mot => mot.startsWith(q))) return 2;
+        return 3;
+    };
+
+    const tries = résultats
+        .map(r => ({ r, rang: rang(r.nom) }))
+        .sort((a, b) =>
+            a.rang - b.rang ||
+            a.r.nom.localeCompare(b.r.nom, 'fr', { sensitivity: 'base', numeric: true })
+        )
+        .map(x => x.r);
 
     const frag = document.createDocumentFragment();
     tries.forEach(r => {
@@ -890,15 +909,22 @@ function _revenirAuTerritoireDeRecherche() {
     }
 }
 // ---------------------------------------------------------------------------
-// EXPORT CSV
+// EXPORT EXCEL
 // ---------------------------------------------------------------------------
 
 document.getElementById('btn-exporter').addEventListener('click', async () => {
-    if (_featuresEnCours.length === 0) { alert('Sélectionnez d\'abord un territoire.'); return; }
-    const communes_insee = _featuresEnCours.map(f => f.properties.insee_com);
+    // Territoire sélectionné → ses communes ; sinon → France entière
+    const features = (_featuresEnCours && _featuresEnCours.length > 0)
+        ? _featuresEnCours
+        : _communesRef;
+
+    if (!_featuresEnCours?.length && !_communesRef.length) { alert('Les données ne sont pas encore chargées.'); return; }
+
+    const communes_insee = features.map(f => f.properties.insee_com);
     const programmes_noms = Array.from(programmesActifs)
         .map(p => (PROGRAMMES_META[p] ?? {}).nom ?? p);
-    const territoire = document.getElementById('territoire').textContent;
+    const territoire = document.getElementById('territoire').textContent.trim() || 'France';
+
     try {
         const response = await fetch(`${API_URL}/api/export-xlsx`, {
             method: 'POST',

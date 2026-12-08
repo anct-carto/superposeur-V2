@@ -13,6 +13,7 @@ Optimisations :
 """
 
 import csv
+import re
 import gzip
 import hashlib
 import json
@@ -386,7 +387,7 @@ _SPECS_INDEX = [
 ]
 
 # Nombre maximum de résultats retournés (global, tous types confondus)
-_LIMITE_RECHERCHE = 15
+_LIMITE_RECHERCHE = 30
 _TYPES_RECHERCHE = {"commune", "epci", "departement", "region", "arr", "crte", "massif"}
 
 
@@ -428,28 +429,50 @@ def _get_index() -> dict:
     return idx
 
 
+_SEP_MOTS = re.compile(r"[\s\-'’]+")
+
+def _rang_recherche(nom_norm: str, q: str) -> int | None:
+    """
+    0 : nom exactement égal à la saisie        ("marne")
+    1 : nom qui commence par la saisie          ("marne-la-vallee")
+    2 : un mot du nom commence par la saisie    ("haute-marne", "val-de-marne")
+    3 : la saisie est contenue ailleurs         ("annet-sur-marne")
+    None : aucune correspondance
+    """
+    if nom_norm == q:
+        return 0
+    if nom_norm.startswith(q):
+        return 1
+    if any(mot.startswith(q) for mot in _SEP_MOTS.split(nom_norm)):
+        return 2
+    if q in nom_norm:
+        return 3
+    return None
+
+
 def rechercher_entites(q: str, types: list[str] | None = None) -> list[dict]:
-    if not q or len(q) < 2:
+    q_norm = _norm(q).strip()
+    if len(q_norm) < 2:
         return []
 
-    q_norm   = _norm(q)
     types_ok = set(types) if types else _TYPES_RECHERCHE
-    index    = _get_index()
-    resultats = []
+    index = _get_index()
+    candidats = []
 
     for type_, entrees in index.items():
         if type_ not in types_ok:
             continue
         for entree in entrees:
-            if q_norm in entree["nom_norm"]:
-                resultats.append(entree)
+            rang = _rang_recherche(entree["nom_norm"], q_norm)
+            if rang is not None:
+                candidats.append((rang, entree["nom_norm"], entree))
 
-    # Tri alphabétique strict (insensible à la casse et aux accents)
-    resultats.sort(key=lambda e: e["nom_norm"])
+    # Tri : rang de pertinence, puis ordre alphabétique ; la coupe vient APRÈS
+    candidats.sort(key=lambda c: (c[0], c[1]))
 
     return [
         {k: e[k] for k in ("nom", "code", "type", "bbox")}
-        for e in resultats[:_LIMITE_RECHERCHE]
+        for _, _, e in candidats[:_LIMITE_RECHERCHE]
     ]
 
 
@@ -623,20 +646,19 @@ def _construire_export(communes_insee: list[str]) -> tuple[list[str], list[list[
         "ruralite":   "Typologie diversité des ruralités (Commune)",
     }
 
+    colonnes_base = ["insee_com", "lib_com", "siren_epci", "insee_arr", "insee_dep", "insee_reg", "id_crte", "niveau_montagne"]
     colonnes_programmes = list(dict.fromkeys(MAPPING_ID_COLONNE.values()))
     colonnes_zonages = list(ZONAGES_SPATIAUX.keys()) + ["id_qp"]
 
     # dict.fromkeys supprime les doublons (id_crte, id_ti, id_ami... étaient en double dans le CSV)
     headers = list(dict.fromkeys(
-        ["insee_com", "siren_epci", "insee_arr", "insee_dep", "insee_reg", "id_crte", "niveau_montagne"]
-        + colonnes_programmes + colonnes_zonages + list(col_typo.values())
+        colonnes_base + colonnes_programmes + colonnes_zonages + list(col_typo.values())
     ))
 
     lignes = []
     for _, row in communes.iterrows():
         insee = row["insee_com"]
-        ligne = {h: _txt(row.get(h, "")) for h in
-                 ["insee_com", "siren_epci", "insee_arr", "insee_dep", "insee_reg", "id_crte", "niveau_montagne"]}
+        ligne = {h: _txt(row.get(h, "")) for h in colonnes_base}
 
         ids_dict = row.get("ids_par_programme", {}) or {}
         for col in colonnes_programmes:

@@ -24,6 +24,7 @@ NOTES_LECTURE = [
 # Dictionnaire des colonnes : nom exact de la colonne -> description.
 DESCRIPTION_COLONNES = {
     "insee_com": "Code INSEE de la commune",
+    "lib_com": "Libellé (nom) de la commune",
     "siren_epci": "Numéro SIREN de l'EPCI incluant la commune",
     "insee_arr": "Code INSEE de l'arrondissement incluant la commune",
     "insee_dep": "Code INSEE du département incluant la commune",
